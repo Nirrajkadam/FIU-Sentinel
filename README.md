@@ -1,100 +1,81 @@
-# 🕵️ FIU-Sentinel: Financial Risk Intelligence Platform
+# FIU-Sentinel
 
-An enterprise-grade, multi-agent GraphRAG platform designed for Financial Intelligence Units (FIU) to ingest streaming transaction feeds, traverse network topologies, evaluate risk scorecards, and run explainable natural-language investigations.
+FIU-Sentinel helps an investigator trace connections between accounts and search transaction notes. It stores transactions in SQLite, builds a NetworkX graph and combines the retrieved evidence in a report. You can ask questions from the command line or the Streamlit dashboard.
 
-FIU-Sentinel mimics the interface and capabilities of commercial intelligence tools like Palantir and Chainalysis to detect complex money laundering schemes.
+## How the GraphRAG and multi-agent pipeline works
 
----
+GraphRAG combines graph retrieval with text search to give the report generator evidence for a question. The CLI and dashboard use the same sequence.
 
-## 🌟 Core Features
+1. **Ingest transactions.** [The ingestion service](ingestion/ingest.py) reads one JSON record per line from an HTTP stream. A worker takes records from a queue, writes transfers to SQLite and records account relationships such as devices, IP addresses and identifiers found in notes. The transaction ID is the primary key, so repeated IDs do not create duplicate ledger rows.
+2. **Build the graph.** [GraphBuilder](graph/graph_builder.py) reads the ledger and relationships into a NetworkX multigraph. Each transfer is a directed edge keyed by transaction ID. Accounts also link to shared attributes, so two accounts can be connected through a device even if they never paid each other.
+3. **Parse the question.** [PlannerAgent](agents/planner_agent.py) uses regular expressions and keywords to identify account IDs such as `CUST-00001` and `EXT-00002` and select a search term. The first two IDs become the source and target.
+4. **Retrieve evidence.** [HybridRetriever](retrieval/hybrid_retriever.py) searches notes for every question. With two IDs it also requests one shortest path. With at least one ID it adds the first account’s transaction timeline and [rule-based risk score](risk/scoring.py). The rules check for patterns such as circular transfers, split payments, rapid transactions and shared devices.
+5. **Write and save the report.** [ExplanationAgent](agents/explanation_agent.py) sends the question and evidence to a configured model or uses a local Markdown template. [MemoryAgent](agents/memory_agent.py) saves the question, report, risk score and confidence in SQLite.
 
-* **🕸️ Animated Knowledge Graph Explorer:** A physics-animated, force-directed network graph built on **vis.js** that color-codes risk levels (Green/Orange/Red) and maps IP, device, and wallet sharing.
-* **🤖 Multi-Agent GraphRAG Orchestration:** A planner-coordinator agent that decomposes user questions into tasks, queries specialized domain agents (Graph, Vector, Risk, Timeline), and compiles markdown case reports.
-* **⚡ Highly Optimized Algorithmic Risk Solvers:**
-  * **Circular Flow Detector:** Identifies cyclic laundering loops using Strongly Connected Components (SCC) partitioning and DFS search.
-  * **Structuring Scanner:** Vectorized sliding-window analysis to identify transaction splitting below the $10,000 regulatory reporting threshold.
-  * **Fan-In / Fan-Out Hubs:** Degree-centrality algorithms to identify consolidation points and smurfing structures.
-* **🔍 Two-Stage Hybrid Retrieval:** Stage 1 filters candidate transactions using fast SQL substring indexing, while Stage 2 applies semantic dense vector search (SentenceTransformers `all-MiniLM-L6-v2`) only over the candidates, preventing CPU latency.
-* **📟 Standalone CLI Query Interface:** A lightweight command-line tool `query.py` to run the agentic orchestration loop offline.
+Two details matter when interpreting a report.
 
----
+- [Path search](retrieval/graph_retriever.py) uses an undirected view of the graph. Check the original sender, recipient and timestamps before treating a path as a sequence of payments.
+- [Note search](retrieval/vector_retriever.py) filters candidates with SQL `LIKE`, then ranks them by cosine similarity using `all-MiniLM-L6-v2`. If the model cannot load, the code uses hashed word counts. Note matches can come from anywhere in the ledger.
 
-## 🏗️ Project Layout
+## Run locally
 
-```
-hackthon3/
-  ├── app.py                   # Main Streamlit UI dashboard
-  ├── query.py                 # Standalone CLI agent query interface
-  ├── config.py                # System-wide configuration variables
-  ├── requirements.txt         # Package dependencies list
-  ├── README.md                # System documentation
-  ├── ARCHITECTURE.md          # Structural architectural specifications
-  ├── SYSTEM_DESIGN.md         # Database relational schema design
-  ├── INSTALL.md               # Quick start deployment guide
-  ├── docs/
-  │   └── architecture.svg     # Programmatically generated block diagram
-  ├── database/
-  │   ├── db_manager.py        # WAL-mode connection pools and query layer
-  │   └── schema.sql           # Tables and optimization indexes DDL
-  ├── ingestion/
-  │   ├── ingest.py            # Stream ingestion lifecycle manager
-  │   ├── stream_listener.py   # Reconnecting TCP feed producer thread
-  │   └── entity_parser.py     # Regex/heuristic contacts extractor
-  ├── graph/
-  │   ├── graph_builder.py     # Heterogeneous NetworkX graph loader
-  │   ├── graph_export.py      # GEXF and JSON formats writer
-  │   └── graph_visualizer.py  # vis.js HTML graph renderer
-  ├── retrieval/
-  │   ├── graph_retriever.py   # BFS shortest path traverser
-  │   ├── vector_retriever.py  # Cosine memo matcher with candidate pre-filtering
-  │   └── hybrid_retriever.py  # Context merger (Graph + NLP note retrieval)
-  ├── agents/
-  │   ├── planner_agent.py     # Query planner and intent parser
-  │   ├── graph_agent.py       # Structural path retriever agent wrapper
-  │   ├── vector_agent.py      # NLP note matching agent wrapper
-  │   ├── risk_agent.py        # AML rules auditor agent wrapper
-  │   ├── entity_agent.py      # Identity classification agent wrapper
-  │   ├── timeline_agent.py    # Ledger chronology compiler agent wrapper
-  │   ├── memory_agent.py      # Case history and conversation manager agent
-  │   └── explanation_agent.py # Markdown report synthesis agent wrapper
-  ├── risk/
-  │   ├── structuring.py       # Vectorized structuring detector (< $10K)
-  │   ├── circular_flow.py     # Fast cycle loops detector (SCC + DFS solver)
-  │   ├── fan_in_out.py        # Hubs detector (aggregation and distribution)
-  │   ├── centrality.py        # Node centralities (PageRank, degree) checker
-  │   ├── velocity.py          # sliding window frequency spike analyzer
-  │   └── scoring.py           # Combined risk and confidence score scorecard
-  └── ui/
-      ├── dashboard.py         # Metrics dashboard and anomaly tables
-      ├── timeline.py          # Interactive chronological sequence renderer
-      └── chat.py              # Investigator chatbot tab wrapper
+From the repository root, install the dependencies in a Python virtual environment.
+
+```sh
+python -m pip install -r requirements.txt
 ```
 
----
+[DatabaseManager](database/db_manager.py) creates `transactions.db` from [the schema](database/schema.sql) on first use. A fresh checkout starts with an empty ledger. The graph exports do not populate the database.
 
-## 🚀 Quick Start Guide
+Leave `GEMINI_API_KEY` and `OPENAI_API_KEY` unset to use the local report template. With keys set, the application can send retrieved transaction data to Gemini or OpenAI.
 
-### 1. Installation
-Clone the repository and install the dependencies:
-```bash
-pip install -r requirements.txt
+### Sample Input
+
+To try a memo search without the live feed, run this Python snippet from the repository root in a fresh checkout. It adds one synthetic transaction.
+
+```python
+from database.db_manager import DatabaseManager
+
+db = DatabaseManager()
+db.insert_transaction({
+    "txn_id": "DEMO-001", "from_id": "CUST-00001", "to_acct_id": "EXT-00002",
+    "amount": 125.0, "note": "invoice",
+    "txn_timestamp": "2025-01-01T10:00:00",
+    "system_timestamp": "2025-01-01T10:00:01"
+})
 ```
 
-### 2. Seed Data and Compute Risk Ratings
-Run the database population script. This will connect to the live transaction stream, parse entities, run topological risk models, and write all computed risk scores directly into the SQLite database tables:
-```bash
-python populate_db.py
+Then run the CLI with both API keys unset.
+
+```sh
+python query.py -q "Show invoice payments"
 ```
 
-### 3. Run Standalone CLI Agent Queries
-Query the platform directly from the command line using standard ASCII text formatting:
-```bash
-python query.py -q "Show the fund flow between Account A CUST-00872 and Account C CUST-00883"
+### Sample Output
+
+The planner selects `invoice` as the search term. This excerpt from the local report shows the matching record.
+
+```text
+#### 3. Transaction Details & Fund Flow
+- TXN: DEMO-001 | From: CUST-00001 | To: EXT-00002 | Amount: $125.00 | Note: invoice
 ```
 
-### 4. Start the Investigator Dashboard
-Launch the interactive Streamlit dashboard:
-```bash
-streamlit run app.py
-```
-Open **[http://localhost:8501](http://localhost:8501)** in your browser to explore the dashboard.
+The question contains no account ID, so this example only searches notes. To explore the graph in the dashboard, ask `What is the path between CUST-00001 and EXT-00002?` using the same record.
+
+## Live ingestion and dashboard
+
+Set `STREAM_URL` in [config.py](config.py) to a compatible transaction feed before starting either command. The feed must be reachable to ingest new records.
+
+| Command | What it does |
+| --- | --- |
+| `python populate_db.py` | Runs ingestion for 25 seconds, builds the graph, saves risk scores and alerts, and writes `graph.gexf` and `graph.json`. This overwrites the existing exports. |
+| `streamlit run app.py` | Starts the dashboard and begins ingestion in the background. Use **Live Ingestion Status** to pause the feed and **Sync Graph** to rebuild the graph from SQLite. |
+
+## Code layout
+
+| Path | Purpose |
+| --- | --- |
+| [query.py](query.py), [app.py](app.py), [ui/](ui/) | Command-line interface and Streamlit screens |
+| [populate_db.py](populate_db.py), [ingestion/](ingestion/), [database/](database/) | Feed processing, entity extraction and SQLite storage |
+| [graph/](graph/), [retrieval/](retrieval/), [risk/](risk/) | Graph construction, evidence retrieval and scoring |
+| [agents/](agents/), [llm/](llm/), [reports/](reports/) | Question planning, model clients, investigation history and report generation |

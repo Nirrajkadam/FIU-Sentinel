@@ -13,3 +13,6 @@ env/
 .user_uploaded/
 .system_generated/
 fiu_submission/
+
+# Local SQLite databases
+*.db
